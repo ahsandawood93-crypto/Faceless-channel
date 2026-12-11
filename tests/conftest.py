@@ -21,6 +21,8 @@ def channel(tmp_path):
         data = copy.deepcopy(yaml.safe_load(f))
     data["characters"]["minsa"]["description"] = MINSA
     data["characters"]["mana"]["description"] = MANA
+    # Paid engines by default so each stage's API path is tested; free-engine tests switch these.
+    data["engines"] = {"script": "claude", "voice": "elevenlabs", "video": "veo"}
     refs = tmp_path / "refs"
     refs.mkdir()
     for key, colour in (("minsa", "yellow"), ("mana", "blue")):

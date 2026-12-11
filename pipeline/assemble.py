@@ -138,8 +138,8 @@ def scene_segment(episode, scene, work):
     clip = episode.dir / scene["clip_file"]
     audio = episode.dir / scene["audio_file"]
     voice = duration(audio)
-    clip_len = min(scene["clip_seconds"], duration(clip))
     seg = round(max(scene["clip_seconds"], voice + TAIL_PAD), 2)
+    clip_len = min(seg, duration(clip))  # play more of the clip before freezing the last frame
     freeze = max(0.0, seg - clip_len)
 
     inputs = ["-i", clip, "-i", audio]

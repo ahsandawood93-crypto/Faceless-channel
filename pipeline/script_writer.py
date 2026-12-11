@@ -6,11 +6,16 @@ Claude must answer by calling the `write_episode` tool. The current models
 tool. The result is checked in code; problems go back to Claude as a
 tool_result error, up to MAX_RETRIES times. Anything still wrong is written
 to review_notes for a human.
+
+engines.script: manual is the free version: the stage writes claude_prompt.txt,
+you paste it into claude.ai, save Claude's answer as script_reply.json in the
+episode folder and rerun. The answer gets the same checks.
 """
 
+import json
 import re
 
-from pipeline.config import env, require_env
+from pipeline.config import engine, env, require_env
 from pipeline.util import StageError, info, step, warn
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
@@ -260,6 +265,64 @@ def ask_claude(topic, channel, client=None, model=None):
     return result, problems
 
 
+# ---- free: paste into claude.ai --------------------------------------------------
+
+PROMPT_FILE = "claude_prompt.txt"
+REPLY_FILE = "script_reply.json"
+FIX_FILE = "claude_fix_prompt.txt"
+
+
+def manual_prompt(topic, channel):
+    schema = json.dumps(episode_tool(channel)["input_schema"], indent=1)
+    system = system_prompt(channel).replace(
+        "Always answer by calling the write_episode tool exactly once with the whole episode.",
+        "Answer with ONE JSON object only (no other text), matching this JSON schema:\n" + schema)
+    return f"{system}\n\nWrite the episode for this topic: {topic}\n"
+
+
+def parse_reply(text):
+    """Claude's pasted answer -> dict. Accepts ```json fences and text around the JSON."""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        raise StageError("No JSON found in the reply. Paste Claude's whole answer into the file.")
+    try:
+        data = json.loads(text[start:end + 1])
+    except json.JSONDecodeError as e:
+        raise StageError(f"The reply is not valid JSON ({e}). Ask Claude to send the JSON again.") from None
+    if isinstance(data.get("input"), dict):  # pasted a tool call
+        data = data["input"]
+    missing = [k for k in ("title", "scenes", "seo") if k not in data]
+    if missing:
+        raise StageError(f"The reply is missing {missing}. Ask Claude to send the complete JSON.")
+    return data
+
+
+def manual_script(episode, channel, accept=False):
+    """Return (result, problems) from the pasted reply, or stop with instructions."""
+    reply = episode.dir / REPLY_FILE
+    if not reply.exists():
+        prompt = episode.path(PROMPT_FILE)
+        prompt.write_text(manual_prompt(episode.data["topic"], channel), encoding="utf-8")
+        raise StageError(
+            f"Free script mode: the prompt is ready.\n"
+            f"  1. Open {prompt} and copy everything into a new chat at claude.ai\n"
+            f"  2. Copy Claude's whole answer into a new file: {reply}\n"
+            f"  3. Rerun: python run.py next   (or: python run.py all {episode.slug})")
+    result = parse_reply(reply.read_text(encoding="utf-8-sig"))
+    problems = validate(result, channel)
+    if problems and not accept:
+        fix = episode.path(FIX_FILE)
+        fix.write_text("Please fix these problems and send the whole JSON again:\n- "
+                       + "\n- ".join(problems) + "\n", encoding="utf-8")
+        for p in problems:
+            info(f"- {p}")
+        raise StageError(
+            f"The script has {len(problems)} problem(s), listed above.\n"
+            f"  Paste {fix} into the same claude.ai chat, replace {reply} with the new answer, rerun.\n"
+            f"  Or keep it anyway: python run.py write {episode.slug} --accept")
+    return result, problems
+
+
 # ---- write files ---------------------------------------------------------------
 
 def scenes_from_result(result):
@@ -307,12 +370,19 @@ def write_markdown(episode):
     episode.path("episode.md").write_text(render_markdown(episode.data), encoding="utf-8")
 
 
-def run_stage(episode, channel, client=None, force=False):
-    step(f"Stage 1 · Script · {episode.slug}")
+def run_stage(episode, channel, client=None, force=False, accept=False):
+    manual = engine(channel, "script") == "manual"
+    step(f"Stage 1 · Script · {episode.slug}" + (" (free, claude.ai)" if manual else ""))
     if episode.reached("drafted") and not force:
         info("Script already written (use --force to rewrite).")
         return episode
-    result, problems = ask_claude(episode.data["topic"], channel, client=client)
+    if manual:
+        reply = episode.dir / REPLY_FILE
+        if force and episode.reached("drafted") and reply.exists():  # keep the old answer, ask for a new one
+            reply.replace(reply.with_name("script_reply.old.json"))
+        result, problems = manual_script(episode, channel, accept=accept)
+    else:
+        result, problems = ask_claude(episode.data["topic"], channel, client=client)
 
     episode.data["title"] = result["title"].strip()
     episode.data["scenes"] = scenes_from_result(result)
@@ -335,5 +405,5 @@ def run_stage(episode, channel, client=None, force=False):
     info(f"Title: {episode.data['title']}")
     info(f"{len(episode.data['scenes'])} scenes, {total} s. Review: {episode.path('episode.md')}")
     if problems:
-        warn(f"{len(problems)} problem(s) left after {MAX_RETRIES} retries; listed in review_notes.")
+        warn(f"{len(problems)} problem(s) left; listed in review_notes.")
     return episode

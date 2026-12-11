@@ -9,6 +9,15 @@ channel:
   topics: [alphabet, counting, colours, shapes, animals]
   target_minutes: 3
 
+# Which service does each job. The free setup costs $0 per episode.
+#   script: manual  (free: paste a prompt into claude.ai)  | claude     (API, automatic, ~$0.20/episode)
+#   voice:  kokoro  (free: runs on your PC)                | elevenlabs (paid plan)
+#   video:  images  (free: still pictures with slow zoom)  | veo        (Google Cloud, ~$18/episode)
+engines:
+  script: manual
+  voice: kokoro
+  video: images
+
 narrator:
   style: >-
     Warm, cheerful, gentle female storyteller. Slow and clear, with short
@@ -63,3 +72,8 @@ veo:
                                          # Google allowlisting; see README "Veo and child characters"
   usd_per_second: 0.10                   # Fast, 1080p, video only; check Vertex AI pricing
   max_usd_per_run: 40                    # safety cap: refuse to start a Veo run estimated above this
+
+# Free voice (engines.voice: kokoro). Voices: https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md
+kokoro:
+  voice: af_heart                        # warm American female; af_bella and bf_emma are also good
+  speed: 0.9                             # a little slower for toddlers

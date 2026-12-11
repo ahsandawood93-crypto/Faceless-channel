@@ -36,6 +36,20 @@ REQUIRED_FIELDS = [
 ]
 
 
+# Which service does each job. The first option of each is the paid default for
+# an old channel.yaml without an `engines:` block; the shipped channel.yaml uses the free ones.
+ENGINES = {
+    "script": ("claude", "manual"),      # manual = paste a prompt into claude.ai yourself (free)
+    "voice": ("elevenlabs", "kokoro"),   # kokoro = free voice that runs on your PC
+    "video": ("veo", "images"),          # images = still pictures with a slow zoom (free)
+}
+
+
+def engine(channel, job):
+    """The engine chosen in channel.yaml for 'script', 'voice' or 'video'."""
+    return ((channel or {}).get("engines") or {}).get(job) or ENGINES[job][0]
+
+
 class ConfigError(Exception):
     """channel.yaml or .env is missing something. The message says what."""
 
@@ -75,6 +89,12 @@ def check_channel(channel):
                     problems.append(f"characters.{key}.{field} is missing")
                 elif _is_todo(value):
                     problems.append(f"characters.{key}.{field} is still TODO")
+
+    engines = channel.get("engines") if isinstance(channel, dict) else None
+    for job, options in ENGINES.items():
+        value = (engines or {}).get(job) if isinstance(engines, dict) else None
+        if value is not None and value not in options:
+            problems.append(f"engines.{job} must be one of {list(options)}, got {value!r}")
 
     days = _get(channel, "schedule.days")
     if isinstance(days, list):

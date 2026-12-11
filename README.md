@@ -5,10 +5,13 @@ Turns one topic line into a finished, scheduled YouTube Kids episode for
 **Nothing goes public without your approval.**
 
 ```
-topic → 1 Script (Claude) → 2 Voiceover (ElevenLabs) → 3 Clips (Veo 3.1)
-      → 4 Assembly (ffmpeg) → upload PRIVATE (YouTube) → 5 Approval (Telegram)
-      → 6 Schedule (publishAt = next free slot)
+topic → 1 Script (claude.ai or Claude API) → 2 Voiceover (Kokoro or ElevenLabs)
+      → 3 Clips (pictures or Veo 3.1) → 4 Assembly (ffmpeg)
+      → upload PRIVATE (YouTube) → 5 Approval (Telegram) → 6 Schedule (publishAt)
 ```
+
+**It runs for $0 by default** (see "Free or paid"). Switch any stage to the
+paid service in `channel.yaml` when the channel earns money.
 
 ## How it works
 
@@ -28,9 +31,56 @@ topic → 1 Script (Claude) → 2 Voiceover (ElevenLabs) → 3 Clips (Veo 3.1)
 - The video is uploaded **private** first so you can watch it on YouTube.
   Only your **Approve** tap in Telegram schedules it.
 
+## Free or paid
+
+`engines:` in `channel.yaml` picks the service for each job. The shipped file uses the free ones.
+
+| Job | Free (default) | Paid |
+|---|---|---|
+| `script` | `manual`: the pipeline writes `claude_prompt.txt`; you paste it into [claude.ai](https://claude.ai) (free plan is fine) and save the answer as `script_reply.json`. About 1 minute per episode. | `claude`: Claude API writes it automatically, ~$0.20/episode |
+| `voice` | `kokoro`: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M), an open voice model (Apache 2.0, commercial use allowed) that runs on your PC | `elevenlabs`: ElevenLabs API |
+| `video` | `images`: one still picture per scene with a slow zoom. Built from your character images and backgrounds, or your own picture per scene | `veo`: Veo 3.1 clips on Google Cloud, ~$18/episode |
+
+YouTube, Telegram, ffmpeg and the music from the YouTube Audio Library are free either way.
+The only part of the free setup that isn't automatic is pasting the script prompt into claude.ai.
+
+### Free setup
+
+1. **Python 3.11 or 3.12** (Kokoro does not support 3.13 yet) and ffmpeg (see Setup below).
+2. Install both requirement files:
+   ```bash
+   pip install -r requirements.txt -r requirements-free.txt
+   ```
+   This installs PyTorch (CPU) and Kokoro, about 1 GB. The voice model (~330 MB) downloads on first use.
+   Optional: install [espeak-ng](https://github.com/espeak-ng/espeak-ng/releases) for better
+   pronunciation of unusual words.
+3. **Pictures** (`assets/`, see [`assets/README.md`](assets/README.md)):
+   - `assets/characters/minsa.png`, `mana.png`: **transparent PNGs** of each character, full body.
+     They stand on the background in every scene.
+   - `assets/backgrounds/`: a few 16:9 backgrounds (garden, playroom, park...). Without them a
+     soft colour gradient is used.
+4. Keys: only `TELEGRAM_*` and the YouTube files. Leave the Anthropic, ElevenLabs and Google Cloud keys empty.
+
+**Each episode:**
+```bash
+python run.py next            # stops at Stage 1 and prints where claude_prompt.txt is
+#  → paste episodes/<slug>/claude_prompt.txt into claude.ai
+#  → save Claude's whole answer as episodes/<slug>/script_reply.json
+python run.py next            # voice, pictures, video, upload (private), Telegram approval
+```
+If the answer has problems (too many words, missing intro line...) the run stops,
+lists them and writes `claude_fix_prompt.txt`: paste it into the same chat and
+save the new answer over `script_reply.json`. `python run.py write <slug> --accept` keeps it as is.
+
+**Better pictures (optional, still free):** each episode folder gets
+`image_prompts.md` with a prompt per scene. Make 16:9 pictures with any image
+tool you like, save them as `episodes/<slug>/images/scene_01.png`, `scene_02.png`...
+and rerun `python run.py video <slug>` and `python run.py assemble <slug>`. Only
+changed scenes are rebuilt. Check the image tool's terms allow commercial use.
+
 ## Setup
 
-1. **Python 3.11+** and **ffmpeg** (includes `ffprobe`) on your PATH.
+1. **Python 3.11 or 3.12** (3.13 works for the paid engines only) and **ffmpeg** (includes `ffprobe`) on your PATH.
    - Windows: `winget install Gyan.FFmpeg` · macOS: `brew install ffmpeg` · Ubuntu: `sudo apt install ffmpeg`
 2. Install:
    ```bash
@@ -40,19 +90,21 @@ topic → 1 Script (Claude) → 2 Voiceover (ElevenLabs) → 3 Clips (Veo 3.1)
    pip install -r requirements.txt
    ```
 3. **`channel.yaml`**: replace the two `TODO` character descriptions. They are
-   pasted word for word into every Veo prompt, so be specific (age, size,
+   pasted word for word into every video/picture prompt, so be specific (age, size,
    hair, clothes, colours). The pipeline refuses to run while a `TODO` is left.
+   Choose free or paid `engines:` (see "Free or paid").
 4. **Assets** (see [`assets/README.md`](assets/README.md)):
-   - `assets/characters/minsa.png`, `mana.png`: reference images (required for real clips)
+   - `assets/characters/minsa.png`, `mana.png`: character images (transparent PNGs work best)
+   - `assets/backgrounds/`: optional backgrounds for the free picture mode
    - `assets/fonts/`: one rounded `.ttf`, e.g. [Fredoka](https://fonts.google.com/specimen/Fredoka) (OFL)
    - `assets/music/`: a few royalty-free tracks (e.g. YouTube Audio Library)
    - optional `assets/intro.mp4`, `assets/outro.mp4`
 5. **Keys**: copy `.env.example` to `.env` and fill it in (table below).
 6. **Telegram** and **YouTube**: one-time setup below.
 7. Check everything: `python -m pytest` (no keys needed, nothing is called for real).
-8. Free dry run: `python run.py all "Letter A is for Apple" --no-voice --no-video`
-   (writes the script with Claude, then uses silent audio and coloured
-   placeholder clips; costs a few cents of Claude only).
+8. Dry run: `python run.py all "Letter A is for Apple" --no-voice --no-video`
+   (writes the script, then uses silent audio and coloured placeholder clips;
+   it stops before upload).
 
 ## API keys (`.env`)
 
@@ -71,7 +123,8 @@ topic → 1 Script (Claude) → 2 Voiceover (ElevenLabs) → 3 Clips (Veo 3.1)
 | `YOUTUBE_CLIENT_SECRET_FILE` | 6 Upload | Path to the OAuth client JSON (default `client_secret.json`, git-ignored) |
 | `YOUTUBE_TOKEN_FILE` | 6 Upload | Where the login token is cached (default `youtube_token.json`, git-ignored) |
 
-Each stage only asks for its own keys, so you can start with just the Anthropic key.
+Each stage only asks for its own keys. With the free engines you need only the
+Telegram keys and the YouTube files.
 
 ### Telegram setup (2 minutes)
 1. In Telegram, message **@BotFather** → `/newbot` → copy the token into `TELEGRAM_BOT_TOKEN`.
@@ -162,7 +215,7 @@ python run.py approve --once                 # handle taps waiting in Telegram, 
 python run.py list                           # all episodes and their status
 
 # single stages (each resumes and skips existing work)
-python run.py write  "<topic or slug>"  [--force]
+python run.py write  "<topic or slug>"  [--force] [--accept]
 python run.py voice  <slug>             [--no-voice]
 python run.py video  <slug>             [--yes] [--no-video]
 python run.py assemble <slug>
@@ -217,7 +270,11 @@ Tick "Run whether user is logged on or not" and "Wake the computer to run this t
 (`mkdir logs` first.) Prefer instant replies? Run `python run.py approve --listen`
 in a terminal (or as a startup task) instead of the 15-minute job.
 
-## Costs (estimates, October 2026; check current prices)
+## Costs (estimates, December 2026; check current prices)
+
+With the free engines (the default): **$0**.
+
+Paid engines:
 
 | Item | Per 3-minute episode |
 |---|---|
@@ -255,6 +312,14 @@ https://cloud.google.com/vertex-ai/generative-ai/pricing before budgeting.
   `episode.srt`.
 - **Loudness** is normalised with ffmpeg's two-pass `loudnorm` to −14 LUFS.
 - On a typical PC, assembling a 3-minute 1080p episode takes about 2–4 minutes.
+  Free picture clips take a couple of seconds each; Kokoro needs roughly real time
+  or faster on a normal CPU.
+- **Picture mode** makes each clip as long as the scene's narration (no frozen
+  frames) and alternates zooming in and out. The letter/number bubble and
+  captions are added in assembly, as with Veo.
+- **YouTube monetisation:** YouTube can refuse to monetise channels it sees as
+  mass-produced or repetitive. Varied pictures (your own per-scene images),
+  good scripts and your review before approval all help.
 
 ## Project layout
 
@@ -266,13 +331,14 @@ pipeline/
   config.py           loads/checks channel.yaml and .env
   episode.py          episode.json: create, load, save, status, review notes
   util.py             ffmpeg/ffprobe helpers, retries, console output
-  script_writer.py    Stage 1  Claude → episode.json + episode.md
-  voiceover.py        Stage 2  ElevenLabs → audio/scene_XX.mp3, full_narration.mp3
-  video.py            Stage 3  Veo 3.1 → clips/scene_XX.mp4
+  script_writer.py    Stage 1  claude.ai paste (free) or Claude API → episode.json + episode.md
+  voiceover.py        Stage 2  Kokoro (free) or ElevenLabs → audio/scene_XX.mp3, full_narration.mp3
+  stills.py           Stage 3  free: pictures + slow zoom → clips/scene_XX.mp4
+  video.py            Stage 3  paid: Veo 3.1 → clips/scene_XX.mp4
   assemble.py         Stage 4  ffmpeg → final/episode.mp4, episode.srt, thumbnail.jpg
   approve.py          Stage 5  Telegram approval gate
   upload.py           Stage 6  YouTube upload (private) and scheduling
-assets/               characters/, music/, fonts/, optional intro.mp4 / outro.mp4
+assets/               characters/, backgrounds/, music/, fonts/, optional intro.mp4 / outro.mp4
 episodes/             generated episodes (git-ignored)
 tests/                pytest, every external API mocked
 ```
@@ -283,5 +349,5 @@ tests/                pytest, every external API mocked
 python -m pytest
 ```
 
-101 tests. They use temp folders, fake API clients and real ffmpeg on tiny
+119 tests. They use temp folders, fake API clients and real ffmpeg on tiny
 files. They never call a paid API and never touch your `episodes/` folder or `.env`.

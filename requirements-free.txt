@@ -1,0 +1,4 @@
+# Free voice (engines.voice: kokoro). Needs Python 3.10-3.12.
+# Installs PyTorch (CPU build on Windows/macOS) and Kokoro; about 1 GB.
+kokoro>=0.9.4,<1
+numpy>=1.26

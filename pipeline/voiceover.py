@@ -1,11 +1,18 @@
-"""Stage 2: narration MP3 per scene with ElevenLabs, plus full_narration.mp3.
+"""Stage 2: narration MP3 per scene, plus full_narration.mp3.
+
+engines.voice in channel.yaml picks the voice:
+- kokoro (free): the open Kokoro-82M model (Apache 2.0) running on your PC.
+  `pip install -r requirements-free.txt`; the model (~330 MB) downloads on first use.
+- elevenlabs (paid): ElevenLabs text-to-speech API.
 
 Existing MP3s are skipped, so reruns only pay for what is missing.
 --no-voice writes silent placeholders of the estimated length instead
 (free dry run); a later real run replaces them.
 """
 
-from pipeline.config import env, require_env
+import wave
+
+from pipeline.config import ConfigError, engine, env, require_env
 from pipeline.util import (StageError, duration, ffmpeg, info, is_transient_http, require_ffmpeg,
                            step, warn, with_retries)
 
@@ -22,6 +29,56 @@ def make_client():
 
     key = require_env("ELEVENLABS_API_KEY")["ELEVENLABS_API_KEY"]
     return ElevenLabs(api_key=key)
+
+
+class KokoroVoice:
+    """Free local voice. `speak(text)` returns MP3 bytes, like the ElevenLabs path."""
+
+    RATE = 24000  # Kokoro outputs 24 kHz mono
+
+    def __init__(self, voice="af_heart", speed=1.0, pipeline=None):
+        self.voice, self.speed, self._pipeline = voice, speed, pipeline
+
+    def pipeline(self):
+        if self._pipeline is None:
+            try:
+                from kokoro import KPipeline
+            except ImportError:
+                raise ConfigError("The free voice needs Kokoro: pip install -r requirements-free.txt "
+                                  "(README 'Free setup')") from None
+            info("Loading the Kokoro voice model (the first time downloads ~330 MB)...")
+            # 'a' = American English voices (af_*, am_*), 'b' = British (bf_*, bm_*)
+            self._pipeline = KPipeline(lang_code=self.voice[0], repo_id="hexgrad/Kokoro-82M")
+        return self._pipeline
+
+    def speak(self, text, work_path):
+        import numpy as np
+
+        chunks = []
+        for result in self.pipeline()(text, voice=self.voice, speed=self.speed):
+            audio = result[2]  # (graphemes, phonemes, audio)
+            if audio is not None:
+                chunks.append(audio.numpy() if hasattr(audio, "numpy") else np.asarray(audio))
+        if not chunks:
+            raise RuntimeError("Kokoro returned no audio")
+        samples = np.clip(np.concatenate(chunks), -1.0, 1.0)
+        wav = work_path.with_suffix(".tmp.wav")
+        with wave.open(str(wav), "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(self.RATE)
+            f.writeframes((samples * 32767).astype("<i2").tobytes())
+        mp3 = work_path.with_suffix(".tmp2.mp3")
+        ffmpeg("-i", wav, "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "128k", mp3)
+        data = mp3.read_bytes()
+        wav.unlink(missing_ok=True)
+        mp3.unlink(missing_ok=True)
+        return data
+
+
+def make_kokoro(channel):
+    settings = channel.get("kokoro") or {}
+    return KokoroVoice(voice=settings.get("voice", "af_heart"), speed=float(settings.get("speed", 1.0)))
 
 
 def synthesize(client, text, voice_id, model_id):
@@ -57,11 +114,13 @@ def build_full_narration(episode, gap=0.4):
 
 
 def run_stage(episode, channel, client=None, placeholder=False, sleep=None):
-    step(f"Stage 2 · Voiceover · {episode.slug}" + (" (placeholders, --no-voice)" if placeholder else ""))
+    free = engine(channel, "voice") == "kokoro"
+    name = "placeholders, --no-voice" if placeholder else ("Kokoro, free" if free else "ElevenLabs")
+    step(f"Stage 2 · Voiceover · {episode.slug} ({name})")
     if not episode.reached("drafted"):
         raise StageError(f"Write the script first: python run.py write {episode.slug}")
     require_ffmpeg()
-    if not placeholder:
+    if not placeholder and not free:
         voice_id = require_env("ELEVENLABS_VOICE_ID")["ELEVENLABS_VOICE_ID"]
         model_id = env("ELEVENLABS_MODEL", DEFAULT_MODEL)
     retry_kwargs = {"sleep": sleep} if sleep else {}
@@ -78,10 +137,16 @@ def run_stage(episode, channel, client=None, placeholder=False, sleep=None):
             scene["audio_placeholder"] = True
             info(f"Scene {scene['n']:02d}: silent placeholder")
         else:
-            client = client or make_client()
             try:
-                audio = with_retries(lambda: synthesize(client, scene["narration"], voice_id, model_id),
-                                     is_transient_http, label=f"Scene {scene['n']:02d}: ", **retry_kwargs)
+                if free:
+                    client = client or make_kokoro(channel)
+                    audio = client.speak(scene["narration"], path)
+                else:
+                    client = client or make_client()
+                    audio = with_retries(lambda: synthesize(client, scene["narration"], voice_id, model_id),
+                                         is_transient_http, label=f"Scene {scene['n']:02d}: ", **retry_kwargs)
+            except ConfigError:
+                raise
             except Exception as e:  # noqa: BLE001 - log every failure, keep going
                 failed.append(scene["n"])
                 episode.add_review_note(f"Voiceover failed: {e}", stage="voice", scene=scene["n"])

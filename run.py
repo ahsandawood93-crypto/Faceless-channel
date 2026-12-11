@@ -14,8 +14,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from pipeline import approve, assemble, script_writer, upload, video, voiceover
-from pipeline.config import ROOT, ConfigError, load_channel
+from pipeline import approve, assemble, script_writer, stills, upload, video, voiceover
+from pipeline.config import ROOT, ConfigError, engine, load_channel
 from pipeline import episode as episode_module
 from pipeline.episode import Episode
 from pipeline.util import StageError, info, step, warn
@@ -73,6 +73,13 @@ def notify_failure(episode, error):
         pass
 
 
+def make_clips(episode, channel, yes=False, placeholder=False):
+    """Stage 3 with the engine from channel.yaml: free pictures or paid Veo clips."""
+    if engine(channel, "video") == "images" and not placeholder:
+        return stills.run_stage(episode, channel)
+    return video.run_stage(episode, channel, yes=yes, placeholder=placeholder)
+
+
 # ---- the pipeline up to the approval gate --------------------------------------------
 
 def run_until_approval(episode, channel, yes=False, no_voice=False, no_video=False):
@@ -84,14 +91,14 @@ def run_until_approval(episode, channel, yes=False, no_voice=False, no_video=Fal
     if not episode.reached("voiced") or (has_placeholders(episode, "audio") and not no_voice):
         voiceover.run_stage(episode, channel, placeholder=no_voice)
     if not episode.reached("clips_ready") or (has_placeholders(episode, "clip") and not no_video):
-        video.run_stage(episode, channel, yes=yes, placeholder=no_video)
+        make_clips(episode, channel, yes=yes, placeholder=no_video)
     stale = (episode.data.get("final") or {}).get("placeholder") and not (no_voice or no_video)
     if not episode.reached("rendered") or stale:
         assemble.run_stage(episode, channel)
     if episode.data["final"].get("placeholder"):
         step("Dry run finished")
         info(f"Watch it: {episode.dir / episode.data['final']['video']}")
-        info(f"Real run (paid voice/clips, then upload + Telegram): python run.py all {episode.slug} --yes")
+        info(f"Real run (voice + clips, then upload + Telegram): python run.py all {episode.slug} --yes")
         return episode
     upload.upload_private(episode)
     approve.send_for_approval(episode)
@@ -107,7 +114,7 @@ def cmd_init(args, channel):
 
 
 def cmd_write(args, channel):
-    script_writer.run_stage(find_or_create(args.episode), channel, force=args.force)
+    script_writer.run_stage(find_or_create(args.episode), channel, force=args.force, accept=args.accept)
 
 
 def cmd_voice(args, channel):
@@ -115,7 +122,7 @@ def cmd_voice(args, channel):
 
 
 def cmd_video(args, channel):
-    video.run_stage(load(args.episode), channel, yes=args.yes, placeholder=args.no_video)
+    make_clips(load(args.episode), channel, yes=args.yes, placeholder=args.no_video)
 
 
 def cmd_assemble(args, channel):
@@ -206,9 +213,10 @@ def build_parser():
     p.add_argument("topic")
     p = add("write", cmd_write, "Stage 1: write the script with Claude", episode_help="topic or existing slug")
     p.add_argument("--force", action="store_true", help="rewrite an existing script")
-    p = add("voice", cmd_voice, "Stage 2: ElevenLabs voiceover")
+    p.add_argument("--accept", action="store_true", help="free mode: keep a pasted script despite its problems")
+    p = add("voice", cmd_voice, "Stage 2: voiceover (Kokoro or ElevenLabs)")
     p.add_argument("--no-voice", action="store_true", help="silent placeholders instead (free)")
-    p = add("video", cmd_video, "Stage 3: Veo clips")
+    p = add("video", cmd_video, "Stage 3: clips (free pictures or Veo)")
     p.add_argument("--yes", action="store_true", help="skip the cost confirmation")
     p.add_argument("--no-video", action="store_true", help="placeholder clips instead (free)")
     add("assemble", cmd_assemble, "Stage 4: final video, captions, thumbnail")
